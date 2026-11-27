@@ -1,0 +1,6 @@
+{
+  "name": "Tropicality!",
+  "description": "Explore lush 3D tropical islands by boat or ship, and build island houses across Island Braneyio, Eagerilio, SouthHaven Park, and more.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

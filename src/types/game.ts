@@ -15,7 +15,12 @@ export type VesselId =
   | 'nabigoneuro'
   | 'oceantropolis'
   | 'aurelia_colossus'
-  | 'brittanicolio';
+  | 'brittanicolio'
+  | 'ss_poseidon'
+  | 'icon_of_the_seas'
+  | 'goodness_ship'
+  | 'largero'
+  | 'freedom_ship';
 
 export interface VesselSpec {
   id: VesselId;
@@ -31,6 +36,8 @@ export interface VesselSpec {
   helmHeight: number;
   helmZ: number;
   sinkDurationSec: number;
+  maxHull: number;
+  hullRegenPerSec?: number;
 }
 
 export const VESSEL_CATALOG: VesselSpec[] = [
@@ -48,6 +55,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 1.55,
     helmZ: -0.25,
     sinkDurationSec: 2.8,
+    maxHull: 100,
   },
   {
     id: 'lagoon_runner',
@@ -63,6 +71,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 2.1,
     helmZ: -1.1,
     sinkDurationSec: 4.2,
+    maxHull: 100,
   },
   {
     id: 'braneyio_brig',
@@ -78,6 +87,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 3.3,
     helmZ: -2.6,
     sinkDurationSec: 6.5,
+    maxHull: 100,
   },
   {
     id: 'suncrest_galleon',
@@ -93,6 +103,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 4.6,
     helmZ: -4.8,
     sinkDurationSec: 9.5,
+    maxHull: 100,
   },
   {
     id: 'coralis_cruiser',
@@ -108,6 +119,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 6.6,
     helmZ: 3.8,
     sinkDurationSec: 13.5,
+    maxHull: 110,
   },
   {
     id: 'eagerilio_titan',
@@ -123,6 +135,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 9.8,
     helmZ: 7.0,
     sinkDurationSec: 18.5,
+    maxHull: 120,
   },
   {
     id: 'naguerolitanic',
@@ -138,6 +151,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 13.6,
     helmZ: 10.5,
     sinkDurationSec: 24.0,
+    maxHull: 140,
   },
   {
     id: 'nabigoneuro',
@@ -153,6 +167,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 16.5,
     helmZ: 14.0,
     sinkDurationSec: 29.0,
+    maxHull: 150,
   },
   {
     id: 'oceantropolis',
@@ -168,6 +183,7 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 19.8,
     helmZ: 17.5,
     sinkDurationSec: 34.0,
+    maxHull: 160,
   },
   {
     id: 'aurelia_colossus',
@@ -183,12 +199,13 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 23.0,
     helmZ: 21.0,
     sinkDurationSec: 40.0,
+    maxHull: 175,
   },
   {
     id: 'brittanicolio',
     name: 'Brittanicolio',
     lengthLabel: '320km',
-    category: 'Supreme Titan-Class Dreadliner',
+    category: 'Titan-Class Dreadliner',
     worldLength: 112.0,
     worldBeam: 25.8,
     maxSpeed: 50,
@@ -198,6 +215,89 @@ export const VESSEL_CATALOG: VesselSpec[] = [
     helmHeight: 26.8,
     helmZ: 24.5,
     sinkDurationSec: 46.0,
+    maxHull: 190,
+  },
+  {
+    id: 'ss_poseidon',
+    name: 'SS Poseidon',
+    lengthLabel: '410km',
+    category: 'Grand Classic Ocean Liner',
+    worldLength: 122.0,
+    worldBeam: 27.6,
+    maxSpeed: 52,
+    turnRate: 0.32,
+    spawnMinRadius: 84,
+    boardDistance: 78.0,
+    helmHeight: 29.2,
+    helmZ: 26.5,
+    sinkDurationSec: 52.0,
+    maxHull: 210,
+  },
+  {
+    id: 'icon_of_the_seas',
+    name: 'Icon of the Seas',
+    lengthLabel: '520km',
+    category: 'AquaDome Mega Cruise Ship',
+    worldLength: 134.0,
+    worldBeam: 31.0,
+    maxSpeed: 54,
+    turnRate: 0.3,
+    spawnMinRadius: 92,
+    boardDistance: 84.0,
+    helmHeight: 32.0,
+    helmZ: 29.0,
+    sinkDurationSec: 58.0,
+    maxHull: 250,
+  },
+  {
+    id: 'goodness_ship',
+    name: 'Goodness Ship',
+    lengthLabel: '680km',
+    category: 'Emerald Sanctuary Cruiser',
+    worldLength: 146.0,
+    worldBeam: 33.8,
+    maxSpeed: 56,
+    turnRate: 0.28,
+    spawnMinRadius: 100,
+    boardDistance: 92.0,
+    helmHeight: 34.8,
+    helmZ: 31.5,
+    sinkDurationSec: 65.0,
+    maxHull: 340,
+    hullRegenPerSec: 1.5,
+  },
+  {
+    id: 'largero',
+    name: 'Largero',
+    lengthLabel: '840km',
+    category: 'Ultra-Wide Sea Leviathan',
+    worldLength: 160.0,
+    worldBeam: 38.4,
+    maxSpeed: 58,
+    turnRate: 0.26,
+    spawnMinRadius: 112,
+    boardDistance: 102.0,
+    helmHeight: 37.5,
+    helmZ: 34.0,
+    sinkDurationSec: 74.0,
+    maxHull: 450,
+  },
+  {
+    id: 'freedom_ship',
+    name: 'THE FREEDOM SHIP',
+    lengthLabel: '1,200km',
+    category: 'Greatest & Healthiest Floating City',
+    worldLength: 184.0,
+    worldBeam: 44.5,
+    maxSpeed: 64,
+    turnRate: 0.24,
+    spawnMinRadius: 126,
+    boardDistance: 118.0,
+    helmHeight: 42.5,
+    helmZ: 39.0,
+    sinkDurationSec: 90.0,
+    maxHull: 1000,
+    hullRegenPerSec: 6.0,
   },
 ];
 
@@ -275,4 +375,51 @@ export interface GameHudState {
   discoveryBanner: { name: string; subtitle: string } | null;
   pendingSinkingChoice: PendingSinkingChoice | null;
   activeEvent: ActiveEventBanner | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderColor: string;
+  text: string;
+  timestamp: number;
+  isSystem?: boolean;
+}
+
+export interface RemotePlayerState {
+  id: string;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  activeVesselInstanceId: string | null;
+  isSailing: boolean;
+}
+
+export interface NetworkVesselState {
+  instanceId: string;
+  specId: VesselId;
+  ownerId: string;
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  hull: number;
+  sinking: boolean;
+  sinkingStyle: SinkingStyle | null;
+  awaitingSinkChoice: boolean;
+  sinkCause: string;
+}
+
+export interface MultiplayerSessionState {
+  connected: boolean;
+  connecting: boolean;
+  serverCode: string | null;
+  localPlayerId: string | null;
+  localPlayerName: string;
+  players: RemotePlayerState[];
+  error: string | null;
 }

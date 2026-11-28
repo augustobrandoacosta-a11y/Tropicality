@@ -252,7 +252,7 @@ export function findNearestWaterSpawn(
 
   // Search radially outward from player, preferring forward direction first
   const candidates: Array<{ x: number; z: number; score: number; angle: number }> = [];
-  for (let r = Math.max(8, minRadius); r <= 210; r += 6) {
+  for (let r = Math.max(8, minRadius); r <= 320; r += 8) {
     for (let step = 0; step < 24; step++) {
       const ang = facingAngle + (step / 24) * Math.PI * 2;
       const tx = playerX + Math.sin(ang) * r;
@@ -276,6 +276,6 @@ export function findNearestWaterSpawn(
     return { x: best.x, z: best.z, yaw: best.angle };
   }
 
-  // Fallback to wide open bay between Island Braneyio and Coralis Cay
-  return { x: 92, z: 82, yaw: Math.PI * 0.25 };
+  // Fallback to wide open northern sea lane clear of all islands
+  return { x: 0, z: -225, yaw: Math.PI * 0.5 };
 }

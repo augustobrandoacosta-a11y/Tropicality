@@ -5,8 +5,10 @@ import {
   BuildPieceType,
   GameHudState,
   IslandDistanceInfo,
+  NetworkVesselState,
   PendingSinkingChoice,
   PlacedBuildPiece,
+  RemotePlayerState,
   SinkingStyle,
   UnexpectedEventType,
   VESSEL_CATALOG,
@@ -26,6 +28,7 @@ import {
   createExplorerModel,
   createIcebergModel,
   createIslandLandmark,
+  createNameplateSprite,
   createSeaMineModel,
   createTornadoModel,
   createTsunamiWaveModel,
@@ -59,9 +62,13 @@ interface ExplosionFlash {
 interface SpawnedVessel {
   instanceId: string;
   spec: VesselSpec;
+  ownerId: string;
   x: number;
   z: number;
   yaw: number;
+  prevX: number;
+  prevZ: number;
+  prevYaw: number;
   speed: number;
   turnVel: number;
   hull: number;
@@ -72,6 +79,10 @@ interface SpawnedVessel {
   sinkCause: string;
   hitCooldownUntil: number;
   visual: VesselVisualRig;
+  remoteTargetX?: number;
+  remoteTargetZ?: number;
+  remoteTargetYaw?: number;
+  remoteLastSyncAt?: number;
   splitBowGroup?: THREE.Group;
   splitSternGroup?: THREE.Group;
   bowClipPlane?: THREE.Plane;
@@ -79,6 +90,51 @@ interface SpawnedVessel {
   splitMaterials?: THREE.Material[];
   sinkingFunnelTargets?: Array<THREE.Object3D | null>;
   fallenFunnels?: boolean[];
+}
+
+interface RemotePlayerAvatar {
+  info: RemotePlayerState;
+  rig: ExplorerRig;
+  sprite: THREE.Sprite;
+  currentX: number;
+  currentY: number;
+  currentZ: number;
+  currentYaw: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  targetYaw: number;
+  walkPhase: number;
+}
+
+export interface MultiplayerEngineBridge {
+  onLocalPlayerState: (state: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    activeVesselInstanceId: string | null;
+    isSailing: boolean;
+  }) => void;
+  onLocalVesselSpawn: (vessel: NetworkVesselState) => void;
+  onLocalVesselUpdate: (vessel: {
+    instanceId: string;
+    x: number;
+    z: number;
+    yaw: number;
+    speed: number;
+    hull: number;
+  }) => void;
+  onLocalVesselSinkStart: (payload: {
+    instanceId: string;
+    awaitingSinkChoice: boolean;
+    sinkingStyle: SinkingStyle | null;
+    sinkCause: string;
+  }) => void;
+  onLocalVesselSinkStyle: (instanceId: string, style: SinkingStyle) => void;
+  onLocalVesselRemove: (instanceId: string) => void;
+  onLocalBuildPlace: (piece: PlacedBuildPiece) => void;
+  onLocalBuildRemove: (pieceId: string) => void;
 }
 
 interface BuiltPieceEntry {
@@ -156,10 +212,19 @@ export class TropicalEngine {
   // Vessels & Sea Hazards
   private vessels: SpawnedVessel[] = [];
   private activeVesselInstanceId: string | null = null;
+  private boardedDeckVesselId: string | null = null;
   private shipCounter = 0;
   private hazards: SeaHazard[] = [];
   private explosions: ExplosionFlash[] = [];
   private pendingSinkingChoice: PendingSinkingChoice | null = null;
+  private lastCollisionCrunchAt = 0;
+
+  // Multiplayer & Remote Players
+  private multiplayerBridge: MultiplayerEngineBridge | null = null;
+  private localPlayerId = 'local';
+  private remotePlayers = new Map<string, RemotePlayerAvatar>();
+  private lastPlayerNetSyncAt = 0;
+  private lastVesselNetSyncAt = 0;
 
   // Unexpected Events (Tsunami, Storm, Tornado)
   private rainLines!: THREE.LineSegments;
@@ -268,7 +333,7 @@ export class TropicalEngine {
 
     // 4. First-Person Perspective Camera
     const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.2, 2200);
+    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.2, 2800);
 
     // 5. Textures
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
@@ -344,7 +409,7 @@ export class TropicalEngine {
   };
 
   private buildSkyAndClouds(): void {
-    const skyGeo = new THREE.SphereGeometry(1200, 24, 16);
+    const skyGeo = new THREE.SphereGeometry(1500, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -406,7 +471,7 @@ export class TropicalEngine {
   }
 
   private buildOcean(): void {
-    const oceanGeo = new THREE.PlaneGeometry(2200, 2200, 160, 160);
+    const oceanGeo = new THREE.PlaneGeometry(3000, 3000, 160, 160);
     oceanGeo.rotateX(-Math.PI / 2);
 
     const oceanMat = new THREE.MeshStandardMaterial({
@@ -870,19 +935,20 @@ export class TropicalEngine {
   public jump(): void {
     if (this.isPreviewMode || this.activeVesselInstanceId) return;
     this.audio.unlock();
-    const supportY = this.getSupportHeightAt(this.playerX, this.playerZ, this.playerY);
-    const inWater = supportY < SEA_LEVEL - 0.35;
-    if (this.isGrounded || inWater || Math.abs(this.playerY - supportY) < 0.25) {
+    const support = this.getSupportInfoAt(this.playerX, this.playerZ, this.playerY);
+    const inWater = support.y < SEA_LEVEL - 0.35 && support.vesselId === null;
+    if (this.isGrounded || inWater || Math.abs(this.playerY - support.y) < 0.3) {
       this.playerVelY = inWater ? 7.6 : 9.2;
       this.isGrounded = false;
       this.audio.playJumpSound();
     }
   }
 
-  private getSupportHeightAt(x: number, z: number, currentY: number): number {
+  private getSupportInfoAt(x: number, z: number, currentY: number): { y: number; vesselId: string | null } {
     let support = getGroundHeightAt(x, z);
     const waterFloor = SEA_LEVEL - 0.45;
     if (support < waterFloor) support = waterFloor;
+    let vesselId: string | null = null;
 
     for (const entry of this.builtEntries) {
       const dx = Math.abs(x - entry.data.x);
@@ -895,10 +961,180 @@ export class TropicalEngine {
 
         if (topY <= currentY + 0.65 && topY > support) {
           support = topY;
+          vesselId = null;
         }
       }
     }
-    return support;
+
+    // Check walkable decks, gangplanks & interior stairs on all floating vessels
+    for (const v of this.vessels) {
+      if (v.sinking) continue;
+      const dx = x - v.x;
+      const dz = z - v.z;
+      const maxReach = v.spec.worldLength * 0.62 + 12;
+      if (Math.abs(dx) > maxReach || Math.abs(dz) > maxReach) continue;
+
+      const cosY = Math.cos(v.yaw);
+      const sinY = Math.sin(v.yaw);
+      const lx = dx * cosY - dz * sinY;
+      const lz = dx * sinY + dz * cosY;
+
+      for (const surf of v.visual.walkSurfaces) {
+        if (lx < surf.minX - 0.22 || lx > surf.maxX + 0.22 || lz < surf.minZ - 0.22 || lz > surf.maxZ + 0.22) {
+          continue;
+        }
+        let localY = surf.yStart;
+        if (surf.yStart !== surf.yEnd) {
+          if (surf.slopeAxis === 'x') {
+            const span = Math.max(0.01, surf.maxX - surf.minX);
+            const t = THREE.MathUtils.clamp((lx - surf.minX) / span, 0, 1);
+            localY = surf.yStart + (surf.yEnd - surf.yStart) * t;
+          } else {
+            const span = Math.max(0.01, surf.maxZ - surf.minZ);
+            const t = THREE.MathUtils.clamp((lz - surf.minZ) / span, 0, 1);
+            localY = surf.yStart + (surf.yEnd - surf.yStart) * t;
+          }
+        }
+        const worldY = SEA_LEVEL + localY;
+        if (worldY <= currentY + 0.95 && worldY > support) {
+          support = worldY;
+          vesselId = v.instanceId;
+        }
+      }
+    }
+
+    return { y: support, vesselId };
+  }
+
+  private resolvePlayerShipWallCollisions(): void {
+    const playerRadius = 0.42;
+    const pBottom = this.playerY + 0.22;
+    const pTop = this.playerY + 1.02;
+
+    for (const v of this.vessels) {
+      if (v.sinking) continue;
+      const dx = this.playerX - v.x;
+      const dz = this.playerZ - v.z;
+      const maxReach = v.spec.worldLength * 0.65 + 14;
+      if (Math.hypot(dx, dz) > maxReach) continue;
+
+      const cosY = Math.cos(v.yaw);
+      const sinY = Math.sin(v.yaw);
+      let lx = dx * cosY - dz * sinY;
+      let lz = dx * sinY + dz * cosY;
+      let modified = false;
+
+      for (const col of v.visual.wallColliders) {
+        const wyMin = SEA_LEVEL + col.minY;
+        const wyMax = SEA_LEVEL + col.maxY;
+        if (pTop <= wyMin || pBottom >= wyMax) continue;
+
+        const cx = THREE.MathUtils.clamp(lx, col.minX, col.maxX);
+        const cz = THREE.MathUtils.clamp(lz, col.minZ, col.maxZ);
+        const ox = lx - cx;
+        const oz = lz - cz;
+        const distSq = ox * ox + oz * oz;
+
+        if (distSq < playerRadius * playerRadius) {
+          modified = true;
+          if (distSq > 0.00001) {
+            const dist = Math.sqrt(distSq);
+            const push = playerRadius - dist;
+            lx += (ox / dist) * push;
+            lz += (oz / dist) * push;
+          } else {
+            const penLeft = Math.abs(lx - col.minX);
+            const penRight = Math.abs(col.maxX - lx);
+            const penBack = Math.abs(lz - col.minZ);
+            const penFront = Math.abs(col.maxZ - lz);
+            const minPen = Math.min(penLeft, penRight, penBack, penFront);
+            if (minPen === penLeft) lx = col.minX - playerRadius;
+            else if (minPen === penRight) lx = col.maxX + playerRadius;
+            else if (minPen === penBack) lz = col.minZ - playerRadius;
+            else lz = col.maxZ + playerRadius;
+          }
+        }
+      }
+
+      if (modified) {
+        this.playerX = v.x + lx * cosY + lz * sinY;
+        this.playerZ = v.z - lx * sinY + lz * cosY;
+      }
+    }
+  }
+
+  private resolveVesselCollisions(): void {
+    const offsets = [-0.36, -0.18, 0, 0.18, 0.36];
+    for (let i = 0; i < this.vessels.length; i++) {
+      const a = this.vessels[i];
+      if (a.sinking) continue;
+      for (let j = i + 1; j < this.vessels.length; j++) {
+        const b = this.vessels[j];
+        if (b.sinking) continue;
+
+        const maxDist = (a.spec.worldLength + b.spec.worldLength) * 0.56;
+        if (Math.hypot(a.x - b.x, a.z - b.z) > maxDist) continue;
+
+        const rA = a.spec.worldBeam * 0.44;
+        const rB = b.spec.worldBeam * 0.44;
+        const sumR = rA + rB;
+        const sinA = Math.sin(a.yaw);
+        const cosA = Math.cos(a.yaw);
+        const sinB = Math.sin(b.yaw);
+        const cosB = Math.cos(b.yaw);
+
+        let bestOverlap = 0;
+        let bestNx = 0;
+        let bestNz = 0;
+
+        for (let oa = 0; oa < offsets.length; oa++) {
+          const ax = a.x + sinA * (a.spec.worldLength * offsets[oa]);
+          const az = a.z + cosA * (a.spec.worldLength * offsets[oa]);
+          for (let ob = 0; ob < offsets.length; ob++) {
+            const bx = b.x + sinB * (b.spec.worldLength * offsets[ob]);
+            const bz = b.z + cosB * (b.spec.worldLength * offsets[ob]);
+            const dx = bx - ax;
+            const dz = bz - az;
+            const d = Math.hypot(dx, dz);
+            if (d < sumR) {
+              const overlap = sumR - d;
+              if (overlap > bestOverlap) {
+                bestOverlap = overlap;
+                if (d > 0.001) {
+                  bestNx = dx / d;
+                  bestNz = dz / d;
+                } else {
+                  bestNx = 1;
+                  bestNz = 0;
+                }
+              }
+            }
+          }
+        }
+
+        if (bestOverlap > 0) {
+          const massA = a.spec.worldLength * a.spec.worldBeam;
+          const massB = b.spec.worldLength * b.spec.worldBeam;
+          const totalM = massA + massB;
+          const shareA = massB / totalM;
+          const shareB = massA / totalM;
+
+          a.x -= bestNx * bestOverlap * shareA;
+          a.z -= bestNz * bestOverlap * shareA;
+          b.x += bestNx * bestOverlap * shareB;
+          b.z += bestNz * bestOverlap * shareB;
+
+          const relSpeed = Math.abs(a.speed) + Math.abs(b.speed);
+          a.speed *= 0.65;
+          b.speed *= 0.65;
+
+          if (relSpeed > 6 && this.elapsed - this.lastCollisionCrunchAt > 0.7) {
+            this.lastCollisionCrunchAt = this.elapsed;
+            this.audio.playHullCrunchSound();
+          }
+        }
+      }
+    }
   }
 
   public setInput(partial: Partial<InputSnapshot>): void {
@@ -922,50 +1158,89 @@ export class TropicalEngine {
       this.cameraYaw + Math.PI, // Look forward (-sin, -cos) converted to (+sin, +cos)
       spec.spawnMinRadius
     );
-    this.createVesselAt(spec, spawnSpot.x, spawnSpot.z, spawnSpot.yaw, true);
+    const created = this.createVesselAt(spec, spawnSpot.x, spawnSpot.z, spawnSpot.yaw, true);
+    if (created && this.multiplayerBridge) {
+      this.multiplayerBridge.onLocalVesselSpawn({
+        instanceId: created.instanceId,
+        specId: created.spec.id,
+        ownerId: created.ownerId,
+        x: created.x,
+        z: created.z,
+        yaw: created.yaw,
+        speed: created.speed,
+        hull: created.hull,
+        sinking: created.sinking,
+        sinkingStyle: created.sinkingStyle,
+        awaitingSinkChoice: created.awaitingSinkChoice,
+        sinkCause: created.sinkCause,
+      });
+    }
 
     // Gently turn first-person view toward the newly spawned ship so player sees it right away
     if (!this.activeVesselInstanceId) {
       const dx = spawnSpot.x - this.playerX;
       const dz = spawnSpot.z - this.playerZ;
       this.cameraYaw = Math.atan2(-dx, -dz);
-      this.cameraPitch = spec.worldLength > 25 ? 0.05 : -0.06;
+      this.cameraPitch = spec.worldLength > 90 ? 0.08 : spec.worldLength > 25 ? 0.05 : -0.06;
     }
   }
 
-  private createVesselAt(spec: VesselSpec, x: number, z: number, yaw: number, announce: boolean): void {
-    if (this.vessels.length >= 6) {
-      const oldest = this.vessels.find((v) => v.instanceId !== this.activeVesselInstanceId);
+  private createVesselAt(
+    spec: VesselSpec,
+    x: number,
+    z: number,
+    yaw: number,
+    announce: boolean,
+    opts?: { instanceId?: string; ownerId?: string; hull?: number; sinking?: boolean }
+  ): SpawnedVessel | null {
+    const maxAllowed = this.multiplayerBridge ? 14 : 6;
+    if (this.vessels.length >= maxAllowed) {
+      const oldest = this.vessels.find(
+        (v) => v.instanceId !== this.activeVesselInstanceId && v.instanceId !== this.boardedDeckVesselId
+      );
       if (oldest) {
         this.cleanupVesselSceneObjects(oldest);
         this.vessels = this.vessels.filter((v) => v.instanceId !== oldest.instanceId);
+        if (!opts?.instanceId && this.multiplayerBridge) {
+          this.multiplayerBridge.onLocalVesselRemove(oldest.instanceId);
+        }
       }
     }
 
     this.shipCounter += 1;
+    const id = opts?.instanceId ?? `vessel_${this.localPlayerId}_${this.shipCounter}_${Date.now()}`;
+    if (this.vessels.some((v) => v.instanceId === id)) {
+      return null;
+    }
+
     const visual = createVesselModel(spec, this.textures);
     visual.group.position.set(x, SEA_LEVEL, z);
     visual.group.rotation.order = 'YXZ';
     visual.group.rotation.y = yaw;
     this.scene.add(visual.group);
 
-    this.vessels.push({
-      instanceId: `vessel_${this.shipCounter}_${Date.now()}`,
+    const spawned: SpawnedVessel = {
+      instanceId: id,
       spec,
+      ownerId: opts?.ownerId ?? this.localPlayerId,
       x,
       z,
       yaw,
+      prevX: x,
+      prevZ: z,
+      prevYaw: yaw,
       speed: 0,
       turnVel: 0,
-      hull: 100,
-      sinking: false,
+      hull: opts?.hull ?? spec.maxHull,
+      sinking: Boolean(opts?.sinking),
       sinkTimer: 0,
       sinkingStyle: null,
       awaitingSinkChoice: false,
       sinkCause: '',
       hitCooldownUntil: 0,
       visual,
-    });
+    };
+    this.vessels.push(spawned);
 
     if (announce) {
       this.audio.playSpawnShipSound();
@@ -973,6 +1248,7 @@ export class TropicalEngine {
       this.showToast(`Spawned ${spec.name} (${spec.lengthLabel}) off ${nearest.island.name}`);
       this.emitHudState(true);
     }
+    return spawned;
   }
 
   public toggleBoardVessel(): void {
@@ -985,27 +1261,42 @@ export class TropicalEngine {
         if (vessel.awaitingSinkChoice) {
           this.pendingSinkingChoice = null;
           this.applySinkingStyle(vessel, 'port');
+          this.multiplayerBridge?.onLocalVesselSinkStyle(vessel.instanceId, 'port');
         }
-        const sideOffset = Math.max(4.5, vessel.spec.worldBeam * 0.85);
-        let bestX = vessel.x + Math.cos(vessel.yaw) * sideOffset;
-        let bestZ = vessel.z - Math.sin(vessel.yaw) * sideOffset;
-        let bestH = getGroundHeightAt(bestX, bestZ);
-        for (let a = 0; a < 16; a++) {
-          const ang = (a / 16) * Math.PI * 2;
-          const r = sideOffset + 2;
-          const tx = vessel.x + Math.cos(ang) * r;
-          const tz = vessel.z + Math.sin(ang) * r;
-          const th = getGroundHeightAt(tx, tz);
-          if (th > bestH) {
-            bestH = th;
-            bestX = tx;
-            bestZ = tz;
+        if (!vessel.sinking && vessel.spec.worldLength >= 10) {
+          // Disembark onto the ship's walkable promenade deck so player can walk inside/explore!
+          const deckLocalZ = vessel.spec.helmZ * 0.25;
+          const sinY = Math.sin(vessel.yaw);
+          const cosY = Math.cos(vessel.yaw);
+          this.playerX = vessel.x + sinY * deckLocalZ;
+          this.playerZ = vessel.z + cosY * deckLocalZ;
+          const deckSupport = this.getSupportInfoAt(this.playerX, this.playerZ, SEA_LEVEL + vessel.spec.helmHeight);
+          this.playerY = deckSupport.y;
+          this.boardedDeckVesselId = vessel.instanceId;
+          this.showToast(`Walked onto ${vessel.spec.name}'s decks — explore inside or take the gangplank ashore!`);
+        } else {
+          const sideOffset = Math.max(4.5, vessel.spec.worldBeam * 0.85);
+          let bestX = vessel.x + Math.cos(vessel.yaw) * sideOffset;
+          let bestZ = vessel.z - Math.sin(vessel.yaw) * sideOffset;
+          let bestH = getGroundHeightAt(bestX, bestZ);
+          for (let a = 0; a < 16; a++) {
+            const ang = (a / 16) * Math.PI * 2;
+            const r = sideOffset + 2;
+            const tx = vessel.x + Math.cos(ang) * r;
+            const tz = vessel.z + Math.sin(ang) * r;
+            const th = getGroundHeightAt(tx, tz);
+            if (th > bestH) {
+              bestH = th;
+              bestX = tx;
+              bestZ = tz;
+            }
           }
+          this.playerX = bestX;
+          this.playerZ = bestZ;
+          this.playerY = Math.max(SEA_LEVEL - 0.55, bestH);
+          this.boardedDeckVesselId = null;
+          this.showToast(`Disembarked ${vessel.spec.name} (${vessel.spec.lengthLabel})`);
         }
-        this.playerX = bestX;
-        this.playerZ = bestZ;
-        this.playerY = Math.max(SEA_LEVEL - 0.55, bestH);
-        this.showToast(`Disembarked ${vessel.spec.name} (${vessel.spec.lengthLabel})`);
       }
       this.emitHudState(true);
       return;
@@ -1013,7 +1304,7 @@ export class TropicalEngine {
 
     const nearby = this.findNearestBoardableVessel();
     if (!nearby) {
-      this.showToast('Move closer to a vessel or spawn one from the Ship List');
+      this.showToast('Walk onto a ship deck or move closer to board (E)');
       return;
     }
 
@@ -1021,7 +1312,9 @@ export class TropicalEngine {
       this.setBuildMode(false);
     }
 
+    nearby.ownerId = this.localPlayerId;
     this.activeVesselInstanceId = nearby.instanceId;
+    this.boardedDeckVesselId = null;
     // Align first-person bridge view forward over the bow (vessel forward is +sin(yaw), +cos(yaw); camera fwd is -sin(camYaw), -cos(camYaw))
     this.cameraYaw = nearby.yaw + Math.PI;
     this.cameraPitch = -0.06;
@@ -1030,12 +1323,17 @@ export class TropicalEngine {
   }
 
   private findNearestBoardableVessel(): SpawnedVessel | null {
+    if (this.boardedDeckVesselId) {
+      const onDeck = this.vessels.find((v) => v.instanceId === this.boardedDeckVesselId && !v.sinking);
+      if (onDeck) return onDeck;
+    }
     let closest: SpawnedVessel | null = null;
     let minD = Infinity;
     for (const v of this.vessels) {
       if (v.sinking) continue;
       const d = Math.hypot(v.x - this.playerX, v.z - this.playerZ);
-      if (d < v.spec.boardDistance && d < minD) {
+      const reach = Math.max(v.spec.boardDistance, v.spec.worldLength * 0.56);
+      if (d < reach && d < minD) {
         minD = d;
         closest = v;
       }
@@ -1116,6 +1414,7 @@ export class TropicalEngine {
 
     this.instantiatePlacedPiece(data);
     this.saveBuildings();
+    this.multiplayerBridge?.onLocalBuildPlace(data);
     this.audio.playBuildSound();
     this.emitHudState(true);
   }
@@ -1129,11 +1428,13 @@ export class TropicalEngine {
     this.builtEntries = this.builtEntries.filter((e) => e !== target);
     this.targetRemoveEntry = null;
     this.saveBuildings();
+    this.multiplayerBridge?.onLocalBuildRemove(target.data.id);
     this.audio.playRemoveSound();
     this.emitHudState(true);
   }
 
   private instantiatePlacedPiece(data: PlacedBuildPiece): void {
+    if (this.builtEntries.some((e) => e.data.id === data.id)) return;
     const group = createBuildPieceModel(data.type, this.textures, false);
     group.position.set(data.x, data.y, data.z);
     group.rotation.y = data.rotationY;
@@ -1346,6 +1647,7 @@ export class TropicalEngine {
       return;
     }
     this.applySinkingStyle(v, style);
+    this.multiplayerBridge?.onLocalVesselSinkStyle(vesselInstanceId, style);
     this.emitHudState(true);
   }
 
@@ -1501,6 +1803,12 @@ export class TropicalEngine {
           vesselLength: v.spec.lengthLabel,
           causeLabel,
         };
+        this.multiplayerBridge?.onLocalVesselSinkStart({
+          instanceId: v.instanceId,
+          awaitingSinkChoice: true,
+          sinkingStyle: null,
+          sinkCause: causeLabel,
+        });
         this.showToast(`${v.spec.name} struck ${causeLabel}! Choose how the ship sinks.`);
       } else {
         const unmannedStyles: SinkingStyle[] =
@@ -1509,14 +1817,27 @@ export class TropicalEngine {
             : ['bow', 'stern', 'port', 'starboard'];
         const autoStyle = unmannedStyles[Math.floor(Math.random() * unmannedStyles.length)];
         this.applySinkingStyle(v, autoStyle);
+        this.multiplayerBridge?.onLocalVesselSinkStart({
+          instanceId: v.instanceId,
+          awaitingSinkChoice: false,
+          sinkingStyle: autoStyle,
+          sinkCause: causeLabel,
+        });
       }
     } else {
-      this.showToast(`${v.spec.name} struck ${causeLabel} — Hull ${Math.round(v.hull)}%`);
+      const hullPct = Math.max(0, Math.round((v.hull / v.spec.maxHull) * 100));
+      this.showToast(`${v.spec.name} struck ${causeLabel} — Hull ${hullPct}% (${Math.round(v.hull)}/${v.spec.maxHull} HP)`);
     }
     this.emitHudState(true);
   }
 
   private updateSimulation(dt: number): void {
+    for (const v of this.vessels) {
+      v.prevX = v.x;
+      v.prevZ = v.z;
+      v.prevYaw = v.yaw;
+    }
+
     const activeVessel = this.activeVesselInstanceId
       ? this.vessels.find((v) => v.instanceId === this.activeVesselInstanceId) ?? null
       : null;
@@ -1554,8 +1875,8 @@ export class TropicalEngine {
           }
         }
 
-        activeVessel.x = THREE.MathUtils.clamp(activeVessel.x, -560, 560);
-        activeVessel.z = THREE.MathUtils.clamp(activeVessel.z, -560, 560);
+        activeVessel.x = THREE.MathUtils.clamp(activeVessel.x, -760, 760);
+        activeVessel.z = THREE.MathUtils.clamp(activeVessel.z, -760, 760);
       } else {
         activeVessel.speed = 0;
         activeVessel.turnVel = 0;
@@ -1566,8 +1887,57 @@ export class TropicalEngine {
       this.playerY = SEA_LEVEL + activeVessel.spec.helmHeight;
       this.playerYaw = activeVessel.yaw;
       this.playerVelY = 0;
+    }
+
+    // Interpolate remote-controlled vessels smoothly
+    for (const v of this.vessels) {
+      if (
+        v.instanceId !== this.activeVesselInstanceId &&
+        !v.sinking &&
+        v.remoteTargetX !== undefined &&
+        v.remoteTargetZ !== undefined &&
+        v.remoteTargetYaw !== undefined
+      ) {
+        const lerpAlpha = 1 - Math.exp(-10 * dt);
+        v.x = THREE.MathUtils.lerp(v.x, v.remoteTargetX, lerpAlpha);
+        v.z = THREE.MathUtils.lerp(v.z, v.remoteTargetZ, lerpAlpha);
+        const dYaw = Math.atan2(Math.sin(v.remoteTargetYaw - v.yaw), Math.cos(v.remoteTargetYaw - v.yaw));
+        v.yaw += dYaw * lerpAlpha;
+      }
+    }
+
+    // Collidable Ships: resolve ship-to-ship hull overlaps cleanly
+    this.resolveVesselCollisions();
+
+    if (activeVessel) {
+      this.playerX = activeVessel.x;
+      this.playerZ = activeVessel.z;
     } else {
-      // On-foot first-person smaller explorer movement + jump physics
+      // Carry player smoothly if standing on a moving vessel's walkable deck
+      if (this.boardedDeckVesselId) {
+        const deckVessel = this.vessels.find((v) => v.instanceId === this.boardedDeckVesselId);
+        if (deckVessel && !deckVessel.sinking) {
+          const dvx = deckVessel.x - deckVessel.prevX;
+          const dvz = deckVessel.z - deckVessel.prevZ;
+          const dvyaw = deckVessel.yaw - deckVessel.prevYaw;
+          if (Math.abs(dvyaw) > 0.00001) {
+            const rx = this.playerX - deckVessel.prevX;
+            const rz = this.playerZ - deckVessel.prevZ;
+            const cosD = Math.cos(dvyaw);
+            const sinD = Math.sin(dvyaw);
+            this.playerX = deckVessel.x + (rx * cosD + rz * sinD);
+            this.playerZ = deckVessel.z + (-rx * sinD + rz * cosD);
+            this.cameraYaw += dvyaw;
+          } else {
+            this.playerX += dvx;
+            this.playerZ += dvz;
+          }
+        } else {
+          this.boardedDeckVesselId = null;
+        }
+      }
+
+      // On-foot first-person smaller explorer movement + jump physics + ship wall collision
       const fwdX = -Math.sin(this.cameraYaw);
       const fwdZ = -Math.cos(this.cameraYaw);
       const rightX = Math.cos(this.cameraYaw);
@@ -1582,24 +1952,31 @@ export class TropicalEngine {
         moveDirZ /= mag;
 
         const currentH = getGroundHeightAt(this.playerX, this.playerZ);
-        const speed = currentH < -0.25 ? 4.8 : 8.4;
+        const speed = !this.boardedDeckVesselId && currentH < -0.25 ? 4.8 : 8.4;
         const step = Math.min(1, mag) * speed * dt;
 
-        this.playerX = THREE.MathUtils.clamp(this.playerX + moveDirX * step, -520, 520);
-        this.playerZ = THREE.MathUtils.clamp(this.playerZ + moveDirZ * step, -520, 520);
+        this.playerX = THREE.MathUtils.clamp(this.playerX + moveDirX * step, -740, 740);
+        this.playerZ = THREE.MathUtils.clamp(this.playerZ + moveDirZ * step, -740, 740);
         this.playerYaw = Math.atan2(moveDirX, moveDirZ);
       }
 
-      const supportY = this.getSupportHeightAt(this.playerX, this.playerZ, this.playerY);
+      // Solid ship hull & enterable cabin wall collision
+      this.resolvePlayerShipWallCollisions();
+
+      const support = this.getSupportInfoAt(this.playerX, this.playerZ, this.playerY);
       this.playerVelY -= 24.0 * dt;
       this.playerY += this.playerVelY * dt;
 
-      if (this.playerY <= supportY) {
-        this.playerY = supportY;
+      if (this.playerY <= support.y) {
+        this.playerY = support.y;
         this.playerVelY = 0;
         this.isGrounded = true;
+        this.boardedDeckVesselId = support.vesselId;
       } else {
         this.isGrounded = false;
+        if (this.playerVelY > 1.5 && support.vesselId === null) {
+          this.boardedDeckVesselId = null;
+        }
       }
     }
 
@@ -1749,6 +2126,7 @@ export class TropicalEngine {
           }
           this.cleanupVesselSceneObjects(v);
           this.vessels.splice(i, 1);
+          this.multiplayerBridge?.onLocalVesselRemove(v.instanceId);
         }
         continue;
       }
@@ -1794,6 +2172,11 @@ export class TropicalEngine {
       }
 
       if (v.sinking) continue;
+
+      // Active self-healing hull regeneration (e.g. Goodness Ship & THE FREEDOM SHIP)
+      if (v.spec.hullRegenPerSec && v.hull < v.spec.maxHull) {
+        v.hull = Math.min(v.spec.maxHull, v.hull + v.spec.hullRegenPerSec * dt);
+      }
 
       const stormSwellMult =
         this.activeWeatherEvent?.type === 'storm'
@@ -1851,7 +2234,7 @@ export class TropicalEngine {
         }
       }
 
-      const waveAmp = (v.spec.worldLength > 25 ? 0.06 : 0.14) * stormSwellMult;
+      const waveAmp = (v.spec.worldLength > 90 ? 0.04 : v.spec.worldLength > 25 ? 0.06 : 0.14) * stormSwellMult;
       const waveY =
         Math.sin(v.x * 0.08 + this.elapsed * 1.35) * waveAmp +
         Math.cos(v.z * 0.075 - this.elapsed * 1.1) * waveAmp +
@@ -1949,7 +2332,7 @@ export class TropicalEngine {
       } else {
         const waveY =
           Math.sin(activeVessel.x * 0.08 + this.elapsed * 1.35) *
-          (activeVessel.spec.worldLength > 25 ? 0.06 : 0.14);
+          (activeVessel.spec.worldLength > 90 ? 0.04 : activeVessel.spec.worldLength > 25 ? 0.06 : 0.14);
         const helmLocalZ = activeVessel.spec.helmZ;
         const eyeX = activeVessel.x + Math.sin(activeVessel.yaw) * helmLocalZ;
         const eyeZ = activeVessel.z + Math.cos(activeVessel.yaw) * helmLocalZ;
@@ -1979,6 +2362,290 @@ export class TropicalEngine {
 
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
+
+    // Update remote multiplayer players & broadcast local position/vessel state
+    this.updateRemotePlayers(dt);
+    this.broadcastMultiplayerState(activeVessel);
+  }
+
+  private updateRemotePlayers(dt: number): void {
+    const lerpAlpha = 1 - Math.exp(-12 * dt);
+    for (const rp of this.remotePlayers.values()) {
+      const prevX = rp.currentX;
+      const prevZ = rp.currentZ;
+      rp.currentX = THREE.MathUtils.lerp(rp.currentX, rp.targetX, lerpAlpha);
+      rp.currentY = THREE.MathUtils.lerp(rp.currentY, rp.targetY, lerpAlpha);
+      rp.currentZ = THREE.MathUtils.lerp(rp.currentZ, rp.targetZ, lerpAlpha);
+      const dYaw = Math.atan2(Math.sin(rp.targetYaw - rp.currentYaw), Math.cos(rp.targetYaw - rp.currentYaw));
+      rp.currentYaw += dYaw * lerpAlpha;
+
+      rp.rig.group.position.set(rp.currentX, rp.currentY, rp.currentZ);
+      rp.rig.group.rotation.y = rp.currentYaw;
+      rp.sprite.position.set(rp.currentX, rp.currentY + 1.45, rp.currentZ);
+
+      const moveDist = Math.hypot(rp.currentX - prevX, rp.currentZ - prevZ) / Math.max(0.001, dt);
+      if (moveDist > 0.35 && !rp.info.isSailing) {
+        rp.walkPhase += dt * 11;
+        const swing = Math.sin(rp.walkPhase) * 0.55;
+        rp.rig.leftLeg.rotation.x = swing;
+        rp.rig.rightLeg.rotation.x = -swing;
+        rp.rig.leftArm.rotation.x = -swing * 0.7;
+        rp.rig.rightArm.rotation.x = swing * 0.7;
+      } else {
+        rp.rig.leftLeg.rotation.x *= 0.85;
+        rp.rig.rightLeg.rotation.x *= 0.85;
+        rp.rig.leftArm.rotation.x *= 0.85;
+        rp.rig.rightArm.rotation.x *= 0.85;
+      }
+    }
+  }
+
+  private broadcastMultiplayerState(activeVessel: SpawnedVessel | null): void {
+    if (!this.multiplayerBridge) return;
+    if (this.elapsed - this.lastPlayerNetSyncAt >= 0.06) {
+      this.lastPlayerNetSyncAt = this.elapsed;
+      this.multiplayerBridge.onLocalPlayerState({
+        x: this.playerX,
+        y: this.playerY,
+        z: this.playerZ,
+        yaw: this.playerYaw,
+        activeVesselInstanceId: activeVessel?.instanceId ?? null,
+        isSailing: Boolean(activeVessel),
+      });
+    }
+    if (activeVessel && !activeVessel.sinking && this.elapsed - this.lastVesselNetSyncAt >= 0.07) {
+      this.lastVesselNetSyncAt = this.elapsed;
+      this.multiplayerBridge.onLocalVesselUpdate({
+        instanceId: activeVessel.instanceId,
+        x: activeVessel.x,
+        z: activeVessel.z,
+        yaw: activeVessel.yaw,
+        speed: activeVessel.speed,
+        hull: activeVessel.hull,
+      });
+    }
+  }
+
+  public setMultiplayerBridge(bridge: MultiplayerEngineBridge | null, localPlayerId?: string): void {
+    this.multiplayerBridge = bridge;
+    if (localPlayerId) {
+      this.localPlayerId = localPlayerId;
+    }
+  }
+
+  public getRoomSnapshot(): {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    vessels: NetworkVesselState[];
+    builtPieces: PlacedBuildPiece[];
+  } {
+    return {
+      x: this.playerX,
+      y: this.playerY,
+      z: this.playerZ,
+      yaw: this.playerYaw,
+      vessels: this.vessels.map((v) => ({
+        instanceId: v.instanceId,
+        specId: v.spec.id,
+        ownerId: v.ownerId,
+        x: v.x,
+        z: v.z,
+        yaw: v.yaw,
+        speed: v.speed,
+        hull: v.hull,
+        sinking: v.sinking,
+        sinkingStyle: v.sinkingStyle,
+        awaitingSinkChoice: v.awaitingSinkChoice,
+        sinkCause: v.sinkCause,
+      })),
+      builtPieces: this.builtEntries.map((e) => e.data),
+    };
+  }
+
+  public applyServerJoinSnapshot(payload: {
+    playerId: string;
+    players: RemotePlayerState[];
+    vessels: NetworkVesselState[];
+    builtPieces: PlacedBuildPiece[];
+  }): void {
+    this.localPlayerId = payload.playerId;
+
+    // Clear old remote players
+    this.clearMultiplayerRemotePlayers();
+    for (const p of payload.players) {
+      if (p.id !== this.localPlayerId) {
+        this.upsertRemotePlayer(p);
+      }
+    }
+
+    // Sync room vessels cleanly if joining another player's existing room
+    if (payload.vessels.length > 0) {
+      const incomingIds = new Set(payload.vessels.map((v) => v.instanceId));
+      const hadLocalMatch = this.vessels.some((v) => incomingIds.has(v.instanceId));
+      if (!hadLocalMatch) {
+        this.activeVesselInstanceId = null;
+        this.boardedDeckVesselId = null;
+        for (const old of this.vessels) {
+          this.cleanupVesselSceneObjects(old);
+        }
+        this.vessels = [];
+      }
+      for (const nv of payload.vessels) {
+        this.applyRemoteVesselSpawn(nv);
+      }
+    }
+
+    // Sync room buildings idempotently
+    for (const piece of payload.builtPieces) {
+      this.applyRemoteBuildPlace(piece);
+    }
+
+    this.emitHudState(true);
+  }
+
+  public clearMultiplayerRemotePlayers(): void {
+    for (const rp of this.remotePlayers.values()) {
+      this.scene.remove(rp.rig.group);
+      this.scene.remove(rp.sprite);
+      rp.sprite.material.map?.dispose();
+      rp.sprite.material.dispose();
+    }
+    this.remotePlayers.clear();
+  }
+
+  public upsertRemotePlayer(player: RemotePlayerState): void {
+    if (player.id === this.localPlayerId) return;
+    const existing = this.remotePlayers.get(player.id);
+    if (existing) {
+      existing.info = player;
+      existing.targetX = player.x;
+      existing.targetY = player.y;
+      existing.targetZ = player.z;
+      existing.targetYaw = player.yaw;
+      return;
+    }
+
+    const rig = createExplorerModel(this.textures);
+    rig.group.scale.setScalar(0.62);
+    rig.group.position.set(player.x, player.y, player.z);
+    rig.group.rotation.y = player.yaw;
+    this.scene.add(rig.group);
+
+    const sprite = createNameplateSprite(player.name, player.color);
+    sprite.position.set(player.x, player.y + 1.45, player.z);
+    this.scene.add(sprite);
+
+    this.remotePlayers.set(player.id, {
+      info: player,
+      rig,
+      sprite,
+      currentX: player.x,
+      currentY: player.y,
+      currentZ: player.z,
+      currentYaw: player.yaw,
+      targetX: player.x,
+      targetY: player.y,
+      targetZ: player.z,
+      targetYaw: player.yaw,
+      walkPhase: 0,
+    });
+  }
+
+  public removeRemotePlayer(playerId: string): void {
+    const rp = this.remotePlayers.get(playerId);
+    if (!rp) return;
+    this.scene.remove(rp.rig.group);
+    this.scene.remove(rp.sprite);
+    rp.sprite.material.map?.dispose();
+    rp.sprite.material.dispose();
+    this.remotePlayers.delete(playerId);
+  }
+
+  public applyRemoteVesselSpawn(nv: NetworkVesselState): void {
+    const existing = this.vessels.find((v) => v.instanceId === nv.instanceId);
+    if (existing) return;
+    const spec = VESSEL_CATALOG.find((s) => s.id === nv.specId) ?? VESSEL_CATALOG[0];
+    const spawned = this.createVesselAt(spec, nv.x, nv.z, nv.yaw, false, {
+      instanceId: nv.instanceId,
+      ownerId: nv.ownerId,
+      hull: nv.hull,
+      sinking: nv.sinking,
+    });
+    if (spawned && nv.sinking && nv.sinkingStyle) {
+      this.applySinkingStyle(spawned, nv.sinkingStyle);
+    }
+    this.emitHudState(true);
+  }
+
+  public applyRemoteVesselUpdate(nv: NetworkVesselState): void {
+    const v = this.vessels.find((item) => item.instanceId === nv.instanceId);
+    if (!v) {
+      this.applyRemoteVesselSpawn(nv);
+      return;
+    }
+    if (v.instanceId === this.activeVesselInstanceId) return;
+    v.ownerId = nv.ownerId;
+    v.remoteTargetX = nv.x;
+    v.remoteTargetZ = nv.z;
+    v.remoteTargetYaw = nv.yaw;
+    v.speed = nv.speed;
+    v.hull = nv.hull;
+  }
+
+  public applyRemoteVesselSinkStart(payload: {
+    instanceId: string;
+    awaitingSinkChoice: boolean;
+    sinkingStyle: SinkingStyle | null;
+    sinkCause: string;
+  }): void {
+    const v = this.vessels.find((item) => item.instanceId === payload.instanceId);
+    if (!v || v.sinking) return;
+    v.sinking = true;
+    v.sinkTimer = 0;
+    v.speed = 0;
+    v.sinkCause = payload.sinkCause;
+    v.awaitingSinkChoice = payload.awaitingSinkChoice;
+    if (payload.sinkingStyle && !payload.awaitingSinkChoice) {
+      this.applySinkingStyle(v, payload.sinkingStyle);
+    }
+    this.emitHudState(true);
+  }
+
+  public applyRemoteVesselSinkStyle(instanceId: string, style: SinkingStyle): void {
+    const v = this.vessels.find((item) => item.instanceId === instanceId);
+    if (!v) return;
+    v.sinking = true;
+    this.applySinkingStyle(v, style);
+    this.emitHudState(true);
+  }
+
+  public applyRemoteVesselRemove(instanceId: string): void {
+    const idx = this.vessels.findIndex((item) => item.instanceId === instanceId);
+    if (idx === -1) return;
+    const v = this.vessels[idx];
+    if (this.activeVesselInstanceId === instanceId) this.activeVesselInstanceId = null;
+    if (this.boardedDeckVesselId === instanceId) this.boardedDeckVesselId = null;
+    this.cleanupVesselSceneObjects(v);
+    this.vessels.splice(idx, 1);
+    this.emitHudState(true);
+  }
+
+  public applyRemoteBuildPlace(piece: PlacedBuildPiece): void {
+    if (this.builtEntries.some((e) => e.data.id === piece.id)) return;
+    this.instantiatePlacedPiece(piece);
+    this.emitHudState(true);
+  }
+
+  public applyRemoteBuildRemove(pieceId: string): void {
+    const entry = this.builtEntries.find((e) => e.data.id === pieceId);
+    if (!entry) return;
+    this.scene.remove(entry.group);
+    this.scene.remove(entry.hitBox);
+    this.builtEntries = this.builtEntries.filter((e) => e !== entry);
+    if (this.targetRemoveEntry === entry) this.targetRemoveEntry = null;
+    this.emitHudState(true);
   }
 
   private emitHudState(force: boolean): void {
@@ -2030,7 +2697,9 @@ export class TropicalEngine {
       shipCount: this.vessels.length,
       headingDeg,
       speedKnots: activeVessel ? Math.round(Math.abs(activeVessel.speed) * 1.1) : 0,
-      hullPercent: activeVessel ? Math.round(activeVessel.hull) : 100,
+      hullPercent: activeVessel
+        ? Math.max(0, Math.min(100, Math.round((activeVessel.hull / activeVessel.spec.maxHull) * 100)))
+        : 100,
       playerX: Math.round(this.playerX),
       playerZ: Math.round(this.playerZ),
       soundEnabled: this.audio.isEnabled(),
@@ -2341,6 +3010,7 @@ export class TropicalEngine {
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
 
+    this.clearMultiplayerRemotePlayers();
     this.textures.dispose();
     this.audio.dispose();
 

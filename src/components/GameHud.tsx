@@ -1,27 +1,34 @@
 import React, { useState } from 'react';
 import {
   Anchor,
+  Check,
   ChevronDown,
   ChevronUp,
   CloudLightning,
   Compass,
+  Copy,
   Hammer,
+  LogIn,
+  LogOut,
   Monitor,
   RotateCw,
+  Server,
   Ship,
   Smartphone,
   Trash2,
+  Users,
   Volume2,
   VolumeX,
   Waves,
   Wind,
 } from 'lucide-react';
-import { BuildPieceType, ControlMode, GameHudState } from '../types/game';
+import { BuildPieceType, ControlMode, GameHudState, MultiplayerSessionState } from '../types/game';
 import { VirtualJoystick } from './VirtualJoystick';
 
 interface GameHudProps {
   mode: ControlMode;
   hud: GameHudState;
+  multiplayer: MultiplayerSessionState;
   onSwitchMode: (mode: ControlMode) => void;
   onJoystickMove: (x: number, y: number) => void;
   onOpenShipMenu: () => void;
@@ -34,6 +41,9 @@ interface GameHudProps {
   onJump: () => void;
   onToggleSound: () => void;
   onOpenChart: () => void;
+  onMakeServer: () => void;
+  onOpenJoinServer: () => void;
+  onLeaveServer: () => void;
 }
 
 const BUILD_PIECES: Array<{ id: BuildPieceType; label: string; keyHint: string }> = [
@@ -48,6 +58,7 @@ const BUILD_PIECES: Array<{ id: BuildPieceType; label: string; keyHint: string }
 export const GameHud: React.FC<GameHudProps> = ({
   mode,
   hud,
+  multiplayer,
   onSwitchMode,
   onJoystickMove,
   onOpenShipMenu,
@@ -60,13 +71,28 @@ export const GameHud: React.FC<GameHudProps> = ({
   onJump,
   onToggleSound,
   onOpenChart,
+  onMakeServer,
+  onOpenJoinServer,
+  onLeaveServer,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const handleCopyCode = async () => {
+    if (!multiplayer.serverCode) return;
+    try {
+      await navigator.clipboard.writeText(multiplayer.serverCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // Ignore clipboard permission denial
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none">
       {/* Top Bar */}
-      <div className="flex items-start justify-between gap-3 p-3 sm:p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2.5 p-3 sm:p-4">
         <div className="pointer-events-auto rounded-xl bg-slate-950/82 border border-white/15 px-3.5 py-2.5 text-white shadow-lg max-w-[64vw]">
           <div className="font-display font-bold text-sm sm:text-base leading-tight truncate">
             {hud.currentLocationName}
@@ -88,6 +114,60 @@ export const GameHud: React.FC<GameHudProps> = ({
               </>
             )}
           </div>
+        </div>
+
+        {/* Center/Top Multiplayer Server Code Banner */}
+        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+          {multiplayer.connected && multiplayer.serverCode ? (
+            <div className="inline-flex items-center gap-2 h-10 px-3 rounded-xl bg-emerald-950/92 border border-emerald-400/45 text-white shadow-lg">
+              <Users className="w-4 h-4 text-emerald-300 shrink-0" />
+              <span className="text-[11px] font-medium text-emerald-200 hidden sm:inline">Server Code:</span>
+              <span className="font-mono-tabular text-sm font-extrabold tracking-widest text-amber-300">
+                {multiplayer.serverCode}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                title="Copy Server Code"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/12 hover:bg-white/22 text-[11px] font-semibold cursor-pointer"
+              >
+                {copiedCode ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                <span className="hidden md:inline">{copiedCode ? 'Copied' : 'Copy'}</span>
+              </button>
+              <span className="text-xs font-mono-tabular text-emerald-200 border-l border-white/15 pl-2">
+                {multiplayer.players.length} Online
+              </span>
+              <button
+                type="button"
+                onClick={onLeaveServer}
+                title="Leave Server"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/80 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer"
+              >
+                <LogOut className="w-3 h-3" />
+                <span className="hidden sm:inline">Leave</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={multiplayer.connecting}
+                onClick={onMakeServer}
+                className="inline-flex items-center gap-1.5 h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 border border-emerald-300/30 text-white text-xs font-bold shadow-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Server className="w-4 h-4" />
+                <span>{multiplayer.connecting ? 'Creating...' : 'Make Server'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenJoinServer}
+                className="inline-flex items-center gap-1.5 h-10 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 border border-sky-300/30 text-white text-xs font-bold shadow-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Join Server</span>
+              </button>
+            </>
+          )}
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2 shrink-0">
@@ -298,7 +378,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 )}
 
                 <span className="hidden md:inline text-[11px] text-slate-300 pl-2 border-l border-white/15 whitespace-nowrap">
-                  WASD Move · Space Jump · Drag Look · Tap S Ship List · B Build
+                  WASD Move · Space Jump · Drag Look · S Ships · B Build · E Helm · T Chat
                 </span>
               </div>
             </div>

@@ -21,12 +21,33 @@ export interface FunnelRig {
   fallSide: number;
 }
 
+export interface DeckWalkSurface {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  yStart: number;
+  yEnd: number;
+  slopeAxis?: 'x' | 'z';
+}
+
+export interface ShipWallCollider {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export interface VesselVisualRig {
   group: THREE.Group;
   sailMeshes: THREE.Mesh[];
   rudder: THREE.Object3D | null;
   wakeRing: THREE.Mesh;
   funnels: FunnelRig[];
+  walkSurfaces: DeckWalkSurface[];
+  wallColliders: ShipWallCollider[];
 }
 
 export function createExplorerModel(textures: ProceduralTextureSet): ExplorerRig {
@@ -176,12 +197,19 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
   const group = new THREE.Group();
   const sailMeshes: THREE.Mesh[] = [];
   const funnels: FunnelRig[] = [];
+  const walkSurfaces: DeckWalkSurface[] = [];
+  const wallColliders: ShipWallCollider[] = [];
   let rudder: THREE.Object3D | null = null;
 
   const L = spec.worldLength;
   const B = spec.worldBeam;
 
   const hullColorMap: Partial<Record<VesselSpec['id'], number>> = {
+    freedom_ship: 0x09152b,
+    largero: 0x1e293b,
+    goodness_ship: 0x0f4c5c,
+    icon_of_the_seas: 0x0369a1,
+    ss_poseidon: 0x0c1118,
     brittanicolio: 0x0b1320,
     aurelia_colossus: 0x1e1b4b,
     oceantropolis: 0x0f2936,
@@ -191,14 +219,7 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     coralis_cruiser: 0x264653,
     suncrest_galleon: 0x6b3e22,
   };
-  const isLiner =
-    spec.id === 'coralis_cruiser' ||
-    spec.id === 'eagerilio_titan' ||
-    spec.id === 'naguerolitanic' ||
-    spec.id === 'nabigoneuro' ||
-    spec.id === 'oceantropolis' ||
-    spec.id === 'aurelia_colossus' ||
-    spec.id === 'brittanicolio';
+  const isLiner = !['boatania', 'lagoon_runner', 'braneyio_brig', 'suncrest_galleon'].includes(spec.id);
 
   const hullMat = new THREE.MeshStandardMaterial({
     map: textures.woodDark,
@@ -218,6 +239,11 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     metalness: 0.08,
   });
   const trimColorMap: Partial<Record<VesselSpec['id'], number>> = {
+    freedom_ship: 0xfbbf24,
+    largero: 0x38bdf8,
+    goodness_ship: 0x10b981,
+    icon_of_the_seas: 0x06b6d4,
+    ss_poseidon: 0xdc2626,
     brittanicolio: 0xe11d48,
     aurelia_colossus: 0xf59e0b,
     oceantropolis: 0x0284c7,
@@ -277,8 +303,99 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     sailMeshes.push(m);
   };
 
+  const addWallBox = (
+    cx: number,
+    cy: number,
+    cz: number,
+    w: number,
+    h: number,
+    d: number,
+    mat: THREE.Material,
+    collide = true
+  ) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    mesh.position.set(cx, cy, cz);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    if (collide) {
+      wallColliders.push({
+        minX: cx - w * 0.5,
+        maxX: cx + w * 0.5,
+        minY: cy - h * 0.5,
+        maxY: cy + h * 0.5,
+        minZ: cz - d * 0.5,
+        maxZ: cz + d * 0.5,
+      });
+    }
+  };
+
+  const addZStairRamp = (
+    cx: number,
+    width: number,
+    zStart: number,
+    yStart: number,
+    zEnd: number,
+    yEnd: number,
+    mat: THREE.Material
+  ) => {
+    const dz = zEnd - zStart;
+    const dy = yEnd - yStart;
+    const len = Math.max(0.4, Math.hypot(dz, dy));
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, 0.14, len), mat);
+    mesh.position.set(cx, (yStart + yEnd) * 0.5 - 0.05, (zStart + zEnd) * 0.5);
+    mesh.rotation.x = -Math.atan2(dy, dz);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+
+    const minZ = Math.min(zStart, zEnd);
+    const maxZ = Math.max(zStart, zEnd);
+    walkSurfaces.push({
+      minX: cx - width * 0.5,
+      maxX: cx + width * 0.5,
+      minZ,
+      maxZ,
+      yStart: zStart <= zEnd ? yStart : yEnd,
+      yEnd: zStart <= zEnd ? yEnd : yStart,
+      slopeAxis: 'z',
+    });
+  };
+
+  const addXStairRamp = (
+    cz: number,
+    depth: number,
+    xStart: number,
+    yStart: number,
+    xEnd: number,
+    yEnd: number,
+    mat: THREE.Material
+  ) => {
+    const dx = xEnd - xStart;
+    const dy = yEnd - yStart;
+    const len = Math.max(0.4, Math.hypot(dx, dy));
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, 0.14, depth), mat);
+    mesh.position.set((xStart + xEnd) * 0.5, (yStart + yEnd) * 0.5 - 0.05, cz);
+    mesh.rotation.z = Math.atan2(dy, dx);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+
+    const minX = Math.min(xStart, xEnd);
+    const maxX = Math.max(xStart, xEnd);
+    walkSurfaces.push({
+      minX,
+      maxX,
+      minZ: cz - depth * 0.5,
+      maxZ: cz + depth * 0.5,
+      yStart: xStart <= xEnd ? yStart : yEnd,
+      yEnd: xStart <= xEnd ? yEnd : yStart,
+      slopeAxis: 'x',
+    });
+  };
+
   if (spec.id === 'boatania') {
-    // 2m Pocket Dinghy (6-part composite)
+    // 2m Pocket Dinghy (walkable cockpit)
     const hull = new THREE.Mesh(createCurvedHullGeometry(L, B, 0.55), hullMat);
     hull.position.y = 0.38;
     hull.castShadow = true;
@@ -288,6 +405,15 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     const floor = new THREE.Mesh(createCurvedHullGeometry(L * 0.84, B * 0.74, 0.1), deckMat);
     floor.position.y = 0.28;
     group.add(floor);
+
+    walkSurfaces.push({
+      minX: -B * 0.38,
+      maxX: B * 0.38,
+      minZ: -L * 0.42,
+      maxZ: L * 0.4,
+      yStart: 0.34,
+      yEnd: 0.34,
+    });
 
     const bench = new THREE.Mesh(new THREE.BoxGeometry(B * 0.72, 0.08, 0.34), deckMat);
     bench.position.set(0, 0.42, -0.15);
@@ -309,7 +435,7 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     rudder.position.set(0, 0.02, -L * 0.53);
     group.add(rudder);
   } else if (spec.id === 'lagoon_runner') {
-    // 12m Coastal Sailboat
+    // 12m Coastal Sailboat (walkable deck + stern boarding step)
     const hull = new THREE.Mesh(createCurvedHullGeometry(L, B, 0.85), hullMat);
     hull.position.y = 0.62;
     hull.castShadow = true;
@@ -319,6 +445,16 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     const deck = new THREE.Mesh(createCurvedHullGeometry(L * 0.86, B * 0.78, 0.14), deckMat);
     deck.position.y = 0.52;
     group.add(deck);
+
+    walkSurfaces.push({
+      minX: -B * 0.4,
+      maxX: B * 0.4,
+      minZ: -L * 0.43,
+      maxZ: L * 0.4,
+      yStart: 0.6,
+      yEnd: 0.6,
+    });
+    addZStairRamp(0, B * 0.52, -L * 0.56, -0.15, -L * 0.42, 0.6, deckMat);
 
     for (const bz of [-1.0, 0.65]) {
       const bench = new THREE.Mesh(new THREE.BoxGeometry(B * 0.72, 0.1, 0.38), deckMat);
@@ -341,7 +477,7 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     rudder.position.set(0, 0.05, -L * 0.53);
     group.add(rudder);
   } else if (spec.id === 'braneyio_brig' || spec.id === 'suncrest_galleon') {
-    // 48m Brigantine & 180m Royal Galleon
+    // 48m Brigantine & 180m Royal Galleon with walkable deck, gangplanks & enterable captain's cabin
     const isGalleon = spec.id === 'suncrest_galleon';
     const hullDepth = isGalleon ? 2.2 : 1.55;
 
@@ -355,20 +491,96 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     bulkhead.position.set(0, hullDepth * 0.24, 0);
     group.add(bulkhead);
 
+    const mainDeckY = hullDepth * 0.68 + 0.1;
     const mainDeck = new THREE.Mesh(createCurvedHullGeometry(L * 0.88, B * 0.82, 0.18), deckMat);
     mainDeck.position.y = hullDepth * 0.68;
     group.add(mainDeck);
 
-    // Raised stern quarterdeck
-    const qH = isGalleon ? 1.45 : 0.9;
-    const qDeck = new THREE.Mesh(new THREE.BoxGeometry(B * 0.72, qH, L * 0.28), trimMat);
-    qDeck.position.set(0, hullDepth * 0.7 + qH * 0.4, -L * 0.28);
-    qDeck.castShadow = true;
-    group.add(qDeck);
+    walkSurfaces.push({
+      minX: -B * 0.41,
+      maxX: B * 0.41,
+      minZ: -L * 0.43,
+      maxZ: L * 0.42,
+      yStart: mainDeckY,
+      yEnd: mainDeckY,
+    });
 
-    const qRoof = new THREE.Mesh(new THREE.BoxGeometry(B * 0.76, 0.16, L * 0.3), deckMat);
-    qRoof.position.set(0, hullDepth * 0.7 + qH * 0.92, -L * 0.28);
+    // Port & Starboard boarding gangplanks
+    const gangWidth = Math.max(1.1, B * 0.26);
+    addXStairRamp(L * 0.04, gangWidth, B * 0.38, mainDeckY, B * 0.95, -0.18, deckMat);
+    addXStairRamp(L * 0.04, gangWidth, -B * 0.95, -0.18, -B * 0.38, mainDeckY, deckMat);
+
+    // Lower hull exterior collision walls (leaving gangplank opening clear)
+    for (const side of [-1, 1]) {
+      wallColliders.push(
+        {
+          minX: side > 0 ? B * 0.42 : -B * 0.5,
+          maxX: side > 0 ? B * 0.5 : -B * 0.42,
+          minY: -1.0,
+          maxY: mainDeckY - 0.12,
+          minZ: -L * 0.45,
+          maxZ: L * 0.04 - gangWidth * 0.55,
+        },
+        {
+          minX: side > 0 ? B * 0.42 : -B * 0.5,
+          maxX: side > 0 ? B * 0.5 : -B * 0.42,
+          minY: -1.0,
+          maxY: mainDeckY - 0.12,
+          minZ: L * 0.04 + gangWidth * 0.55,
+          maxZ: L * 0.45,
+        }
+      );
+    }
+
+    // Enterable Raised Stern Quarterdeck / Captain's Cabin
+    const qH = isGalleon ? 1.7 : 1.35;
+    const qW = B * 0.72;
+    const qLen = L * 0.28;
+    const qCenterZ = -L * 0.28;
+    const wallThick = 0.22;
+    const qCenterY = mainDeckY + qH * 0.5;
+    const qRoofY = mainDeckY + qH;
+
+    // Cabin port, starboard, and stern walls
+    addWallBox(-qW * 0.5 + wallThick * 0.5, qCenterY, qCenterZ, wallThick, qH, qLen, trimMat);
+    addWallBox(qW * 0.5 - wallThick * 0.5, qCenterY, qCenterZ, wallThick, qH, qLen, trimMat);
+    addWallBox(0, qCenterY, qCenterZ - qLen * 0.5 + wallThick * 0.5, qW, qH, wallThick, trimMat);
+
+    // Front cabin bulkhead with wide center doorway
+    const doorHalfW = Math.max(0.55, qW * 0.2);
+    const wingW = qW * 0.5 - doorHalfW;
+    if (wingW > 0.15) {
+      addWallBox(-doorHalfW - wingW * 0.5, qCenterY, qCenterZ + qLen * 0.5 - wallThick * 0.5, wingW, qH, wallThick, trimMat);
+      addWallBox(doorHalfW + wingW * 0.5, qCenterY, qCenterZ + qLen * 0.5 - wallThick * 0.5, wingW, qH, wallThick, trimMat);
+    }
+
+    // Interior warm ceiling lantern inside Captain's Cabin
+    const cabinGlow = new THREE.Mesh(new THREE.BoxGeometry(qW * 0.25, 0.08, qLen * 0.35), lanternGlowMat);
+    cabinGlow.position.set(0, qRoofY - 0.1, qCenterZ);
+    group.add(cabinGlow);
+
+    // Quarterdeck Roof (walkable upper helm deck) + stair ramp up from Main Deck
+    const qRoof = new THREE.Mesh(new THREE.BoxGeometry(B * 0.76, 0.16, qLen + 0.2), deckMat);
+    qRoof.position.set(0, qRoofY, qCenterZ);
     group.add(qRoof);
+
+    walkSurfaces.push({
+      minX: -B * 0.38,
+      maxX: B * 0.38,
+      minZ: qCenterZ - qLen * 0.5,
+      maxZ: qCenterZ + qLen * 0.5,
+      yStart: qRoofY + 0.09,
+      yEnd: qRoofY + 0.09,
+    });
+    addZStairRamp(
+      qW * 0.34,
+      Math.max(0.75, qW * 0.24),
+      qCenterZ + qLen * 0.5,
+      qRoofY + 0.09,
+      qCenterZ + qLen * 0.5 + 2.4,
+      mainDeckY,
+      deckMat
+    );
 
     // Helm Wheel right in front of first-person helm position
     const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.045, 8, 16), brassMat);
@@ -400,7 +612,7 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     // Brass stern lanterns
     for (const lx of [-B * 0.26, B * 0.26]) {
       const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), lanternGlowMat);
-      lamp.position.set(lx, hullDepth * 0.7 + qH + 0.55, -L * 0.42);
+      lamp.position.set(lx, qRoofY + 0.55, -L * 0.42);
       group.add(lamp);
     }
 
@@ -408,7 +620,7 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     rudder.position.set(0, -0.1, -L * 0.52);
     group.add(rudder);
   } else {
-    // Ocean Liners & Ultra-Colossal Leviathans (1.4km Coralis Cruiser up to 320km Brittanicolio)
+    // Ocean Liners & Ultra-Colossal Leviathans (1.4km Coralis Cruiser up to 1,200km THE FREEDOM SHIP)
     const sizeTierMap: Partial<Record<VesselSpec['id'], number>> = {
       coralis_cruiser: 1,
       eagerilio_titan: 2,
@@ -417,6 +629,11 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
       oceantropolis: 5,
       aurelia_colossus: 6,
       brittanicolio: 7,
+      ss_poseidon: 8,
+      icon_of_the_seas: 9,
+      goodness_ship: 10,
+      largero: 11,
+      freedom_ship: 12,
     };
     const tier = sizeTierMap[spec.id] ?? 3;
     const hullDepth = 2.0 + tier * 1.25;
@@ -437,36 +654,219 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     sheer.position.y = hullDepth * 0.76;
     group.add(sheer);
 
-    // Main Promenade Deck
+    // Walkable Main Promenade Deck
+    const mainDeckY = hullDepth * 0.74 + 0.14;
     const mainDeck = new THREE.Mesh(createCurvedHullGeometry(L * 0.92, B * 0.88, 0.28), deckMat);
     mainDeck.position.y = hullDepth * 0.74;
     mainDeck.receiveShadow = true;
     group.add(mainDeck);
 
-    // Multi-tier White Superstructure Decks
-    const deckTiers = Math.min(6, 1 + tier);
-    const tierHeight = 1.65 + tier * 0.18;
+    walkSurfaces.push({
+      minX: -B * 0.44,
+      maxX: B * 0.44,
+      minZ: -L * 0.45,
+      maxZ: L * 0.45,
+      yStart: mainDeckY,
+      yEnd: mainDeckY,
+    });
+
+    // Port & Starboard Midship Boarding Gangplanks from sea level onto the Main Deck
+    const gangWidth = Math.min(4.8, Math.max(2.0, L * 0.055));
+    const gangOuterX = B * 0.46 + Math.max(3.8, mainDeckY * 1.45);
+    addXStairRamp(L * 0.04, gangWidth, B * 0.41, mainDeckY, gangOuterX, -0.2, deckMat);
+    addXStairRamp(L * 0.04, gangWidth, -gangOuterX, -0.2, -B * 0.41, mainDeckY, deckMat);
+
+    // Hull Perimeter Colliders (below mainDeckY so ships are solid in the water while leaving gangplank openings clear)
+    for (const side of [-1, 1]) {
+      const hxMin = side > 0 ? B * 0.44 : -B * 0.5;
+      const hxMax = side > 0 ? B * 0.5 : -B * 0.44;
+      wallColliders.push(
+        {
+          minX: hxMin,
+          maxX: hxMax,
+          minY: -1.5,
+          maxY: mainDeckY - 0.15,
+          minZ: -L * 0.48,
+          maxZ: L * 0.04 - gangWidth * 0.55,
+        },
+        {
+          minX: hxMin,
+          maxX: hxMax,
+          minY: -1.5,
+          maxY: mainDeckY - 0.15,
+          minZ: L * 0.04 + gangWidth * 0.55,
+          maxZ: L * 0.46,
+        }
+      );
+    }
+    // Bow & Stern hull ends
+    wallColliders.push(
+      {
+        minX: -B * 0.36,
+        maxX: B * 0.36,
+        minY: -1.5,
+        maxY: mainDeckY - 0.15,
+        minZ: L * 0.44,
+        maxZ: L * 0.5,
+      },
+      {
+        minX: -B * 0.36,
+        maxX: B * 0.36,
+        minY: -1.5,
+        maxY: mainDeckY - 0.15,
+        minZ: -L * 0.5,
+        maxZ: -L * 0.44,
+      }
+    );
+
+    // Hollow, Enterable Multi-Tier Superstructure Decks aligned smoothly to helmHeight
+    const deckTiers = tier >= 12 ? 8 : tier >= 8 ? 7 : Math.min(6, 1 + tier);
+    const tierHeight = Math.max(2.1, (spec.helmHeight - 1.2 - hullDepth * 0.78) / deckTiers);
+    const tierMeta: Array<{ tw: number; tl: number; tz: number; floorY: number }> = [];
+
     for (let t = 0; t < deckTiers; t++) {
-      const tw = B * (0.78 - t * 0.065);
-      const tl = L * (0.68 - t * 0.085);
-      const ty = hullDepth * 0.78 + t * tierHeight + tierHeight * 0.5;
-      const tz = -L * 0.04 - t * (L * 0.016);
+      const tw = B * (0.78 - t * (deckTiers > 6 ? 0.048 : 0.065));
+      const tl = L * (0.7 - t * (deckTiers > 6 ? 0.056 : 0.082));
+      const floorY = hullDepth * 0.78 + t * tierHeight;
+      const wallCenterY = floorY + tierHeight * 0.5;
+      const tz = -L * 0.04 - t * (L * 0.012);
+      const wallThick = Math.min(0.45, Math.max(0.22, tw * 0.025));
 
-      const block = new THREE.Mesh(new THREE.BoxGeometry(tw, tierHeight, tl), superMat);
-      block.position.set(0, ty, tz);
-      block.castShadow = true;
-      block.receiveShadow = true;
-      group.add(block);
+      tierMeta.push({ tw, tl, tz, floorY });
 
-      // Illuminated cabin glass ribbon
-      const glassBand = new THREE.Mesh(new THREE.BoxGeometry(tw + 0.16, tierHeight * 0.38, tl * 0.92), glassMat);
-      glassBand.position.set(0, ty + 0.12, tz);
-      group.add(glassBand);
+      // Walkable Interior Floor Slab
+      const floorSlab = new THREE.Mesh(new THREE.BoxGeometry(tw, 0.22, tl), t === 0 ? deckMat : superMat);
+      floorSlab.position.set(0, floorY, tz);
+      floorSlab.castShadow = true;
+      floorSlab.receiveShadow = true;
+      group.add(floorSlab);
+
+      const walkY = floorY + 0.12;
+      walkSurfaces.push({
+        minX: -tw * 0.49,
+        maxX: tw * 0.49,
+        minZ: tz - tl * 0.49,
+        maxZ: tz + tl * 0.49,
+        yStart: walkY,
+        yEnd: walkY,
+      });
+
+      // Port & Starboard Windowed Promenade Side Walls with an open midship breezeway doorway
+      const sideDoorHalfZ = Math.min(3.2, Math.max(1.2, tl * 0.1));
+      const sideSegLen = Math.max(0.6, tl * 0.5 - sideDoorHalfZ);
+      const sillH = tierHeight * 0.36;
+      const headerH = tierHeight * 0.24;
+      const winH = tierHeight - sillH - headerH;
+
+      for (const side of [-1, 1]) {
+        const sx = side * (tw * 0.5 - wallThick * 0.5);
+        for (const zDir of [-1, 1]) {
+          const segCz = tz + zDir * (sideDoorHalfZ + sideSegLen * 0.5);
+          addWallBox(sx, floorY + sillH * 0.5, segCz, wallThick, sillH, sideSegLen, superMat, true);
+          addWallBox(sx, floorY + tierHeight - headerH * 0.5, segCz, wallThick, headerH, sideSegLen, superMat, false);
+
+          const glassPanel = new THREE.Mesh(
+            new THREE.BoxGeometry(wallThick * 0.55, winH, sideSegLen * 0.96),
+            glassMat
+          );
+          glassPanel.position.set(sx, floorY + sillH + winH * 0.5, segCz);
+          group.add(glassPanel);
+
+          // Extend collider over full tier wall height so players can't walk through closed windows
+          wallColliders.push({
+            minX: sx - wallThick * 0.5,
+            maxX: sx + wallThick * 0.5,
+            minY: floorY,
+            maxY: floorY + tierHeight,
+            minZ: segCz - sideSegLen * 0.5,
+            maxZ: segCz + sideSegLen * 0.5,
+          });
+        }
+      }
+
+      // Forward & Aft Bulkheads with wide centered enterable doorways!
+      const doorHalfW = Math.min(3.6, Math.max(1.25, tw * 0.22));
+      const wingW = tw * 0.5 - doorHalfW;
+      if (wingW > 0.2) {
+        for (const zSign of [-1, 1]) {
+          const endZ = tz + zSign * (tl * 0.5 - wallThick * 0.5);
+          addWallBox(-doorHalfW - wingW * 0.5, wallCenterY, endZ, wingW, tierHeight, wallThick, superMat, true);
+          addWallBox(doorHalfW + wingW * 0.5, wallCenterY, endZ, wingW, tierHeight, wallThick, superMat, true);
+        }
+      }
+
+      // Warm Interior Ceiling Strip Light inside the enterable deck
+      const ceilingLight = new THREE.Mesh(
+        new THREE.BoxGeometry(tw * 0.18, 0.08, tl * 0.72),
+        lanternGlowMat
+      );
+      ceilingLight.position.set(0, floorY + tierHeight - 0.14, tz);
+      group.add(ceilingLight);
     }
 
+    // Top Sun Deck Roof enclosing the uppermost enterable deck
+    const topMeta = tierMeta[tierMeta.length - 1];
+    const roofY = hullDepth * 0.78 + deckTiers * tierHeight;
+    const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(topMeta.tw, 0.24, topMeta.tl), superMat);
+    roofSlab.position.set(0, roofY, topMeta.tz);
+    roofSlab.castShadow = true;
+    roofSlab.receiveShadow = true;
+    group.add(roofSlab);
+
+    walkSurfaces.push({
+      minX: -topMeta.tw * 0.49,
+      maxX: topMeta.tw * 0.49,
+      minZ: topMeta.tz - topMeta.tl * 0.49,
+      maxZ: topMeta.tz + topMeta.tl * 0.49,
+      yStart: roofY + 0.12,
+      yEnd: roofY + 0.12,
+    });
+
+    // Deck-to-Deck Aft Stair Ramps (Main Deck -> Tier 0 -> ... -> Top Sun Deck)
+    const stairW = Math.min(3.0, Math.max(1.2, topMeta.tw * 0.16));
+    const t0 = tierMeta[0];
+    const t0AftZ = t0.tz - t0.tl * 0.49;
+    addZStairRamp(
+      0,
+      stairW,
+      t0AftZ - Math.max(1.8, (t0.floorY + 0.12 - mainDeckY) * 1.4),
+      mainDeckY,
+      t0AftZ + 0.1,
+      t0.floorY + 0.12,
+      deckMat
+    );
+
+    for (let t = 0; t < tierMeta.length - 1; t++) {
+      const curr = tierMeta[t];
+      const next = tierMeta[t + 1];
+      const currAft = curr.tz - curr.tl * 0.48;
+      const nextAft = next.tz - next.tl * 0.48;
+      const rampStartZ = Math.min(currAft + 0.2, nextAft - 2.4);
+      addZStairRamp(
+        next.tw * 0.3,
+        stairW,
+        rampStartZ,
+        curr.floorY + 0.12,
+        nextAft + 0.1,
+        next.floorY + 0.12,
+        trimMat
+      );
+    }
+
+    // Final Stair Ramp from top interior deck aft terrace up onto the Top Sun Deck
+    addZStairRamp(
+      -topMeta.tw * 0.3,
+      stairW,
+      topMeta.tz - topMeta.tl * 0.5 - 2.4,
+      topMeta.floorY + 0.12,
+      topMeta.tz - topMeta.tl * 0.46,
+      roofY + 0.12,
+      trimMat
+    );
+
     // Forward Panoramic Command Bridge (where First-Person Helm sits!)
-    const bridgeW = B * 0.84;
-    const bridgeH = 1.45 + tier * 0.22;
+    const bridgeW = spec.id === 'largero' ? B * 1.06 : B * 0.84;
+    const bridgeH = 1.45 + Math.min(8, tier) * 0.22;
     const bridgeZ = spec.helmZ;
     const bridgeY = spec.helmHeight - 0.55;
 
@@ -475,13 +875,25 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
     bridgeBase.castShadow = true;
     group.add(bridgeBase);
 
-    // Smokestacks / Funnels (2 on Coralis up to 6 on Brittanicolio), pivoted at base to collapse on sinking
-    const funnelCount = Math.min(6, Math.max(2, Math.round(1 + tier * 0.75)));
-    const roofY = hullDepth * 0.78 + deckTiers * tierHeight;
+    if (spec.id === 'largero') {
+      const wingGlass = new THREE.Mesh(new THREE.BoxGeometry(bridgeW + 0.24, bridgeH * 0.42, L * 0.045), glassMat);
+      wingGlass.position.set(0, bridgeY - 0.32, bridgeZ);
+      group.add(wingGlass);
+    }
+
+    // Smokestacks / Funnels (pivoted at base to collapse on sinking)
+    const funnelCountMap: Partial<Record<VesselSpec['id'], number>> = {
+      ss_poseidon: 3,
+      icon_of_the_seas: 2,
+      goodness_ship: 4,
+      largero: 5,
+      freedom_ship: 6,
+    };
+    const funnelCount = funnelCountMap[spec.id] ?? Math.min(6, Math.max(2, Math.round(1 + tier * 0.75)));
     for (let f = 0; f < funnelCount; f++) {
-      const fz = L * 0.08 - f * (L * (0.48 / funnelCount));
-      const fHeight = 2.8 + tier * 1.15;
-      const fRadius = 0.65 + tier * 0.24;
+      const fz = L * 0.08 - f * (L * (0.46 / funnelCount));
+      const fHeight = 2.8 + Math.min(9, tier) * 1.15;
+      const fRadius = 0.65 + Math.min(9, tier) * 0.22;
 
       const pivot = new THREE.Group();
       pivot.name = `vessel_funnel_${f}`;
@@ -516,7 +928,103 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
       });
     }
 
-    // Foredeck Helipad(s) & Radar Spire on Mega-Liners (Eagerilio Titan through Brittanicolio)
+    // Signature Architecture for New Ships
+    if (spec.id === 'icon_of_the_seas') {
+      // Glowing forward AquaDome glass atrium + turquoise pool terrace
+      const domeRadius = B * 0.28;
+      const domeMat = new THREE.MeshStandardMaterial({
+        color: 0x67e8f9,
+        emissive: 0x06b6d4,
+        emissiveIntensity: 0.5,
+        roughness: 0.1,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.84,
+      });
+      const aquaDome = new THREE.Mesh(
+        new THREE.SphereGeometry(domeRadius, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        domeMat
+      );
+      aquaDome.position.set(0, roofY * 0.86, L * 0.21);
+      group.add(aquaDome);
+
+      const poolMat = new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x0891b2,
+        emissiveIntensity: 0.45,
+        roughness: 0.12,
+      });
+      const poolStrip = new THREE.Mesh(new THREE.BoxGeometry(B * 0.42, 0.35, L * 0.26), poolMat);
+      poolStrip.position.set(0, hullDepth * 0.78 + tierHeight * 1.1, L * 0.16);
+      group.add(poolStrip);
+    } else if (spec.id === 'goodness_ship') {
+      // Emerald sanctuary botanical gardens & healing bio-domes along decks
+      const gardenMat = new THREE.MeshStandardMaterial({
+        color: 0x10b981,
+        emissive: 0x047857,
+        emissiveIntensity: 0.25,
+        roughness: 0.78,
+      });
+      for (const side of [-1, 1]) {
+        const parkStrip = new THREE.Mesh(new THREE.BoxGeometry(B * 0.12, 0.5, L * 0.48), gardenMat);
+        parkStrip.position.set(side * (B * 0.36), hullDepth * 0.78 + 0.45, -L * 0.04);
+        group.add(parkStrip);
+      }
+      for (const dz of [-L * 0.16, 0, L * 0.14]) {
+        const bioDome = new THREE.Mesh(new THREE.SphereGeometry(B * 0.1, 12, 8), gardenMat);
+        bioDome.position.set(0, roofY + 0.25, dz);
+        group.add(bioDome);
+      }
+    } else if (spec.id === 'largero') {
+      // Extra-wide dual side promenade sponsons
+      for (const side of [-1, 1]) {
+        const wing = new THREE.Mesh(new THREE.BoxGeometry(B * 0.14, tierHeight * 1.8, L * 0.56), trimMat);
+        wing.position.set(side * (B * 0.46), hullDepth * 0.78 + tierHeight, -L * 0.04);
+        group.add(wing);
+      }
+    } else if (spec.id === 'freedom_ship') {
+      // Rooftop Aviation Runway/Airstrip atop the floating city (walkable!)
+      const runwayY = roofY + 0.24;
+      const runwayMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.1 });
+      const runway = new THREE.Mesh(new THREE.BoxGeometry(B * 0.32, 0.35, L * 0.44), runwayMat);
+      runway.position.set(0, runwayY, -L * 0.12);
+      group.add(runway);
+
+      walkSurfaces.push({
+        minX: -B * 0.16,
+        maxX: B * 0.16,
+        minZ: -L * 0.34,
+        maxZ: L * 0.1,
+        yStart: runwayY + 0.18,
+        yEnd: runwayY + 0.18,
+      });
+
+      const stripeMat = new THREE.MeshStandardMaterial({
+        color: 0xfef08a,
+        emissive: 0xfacc15,
+        emissiveIntensity: 0.55,
+        roughness: 0.3,
+      });
+      for (let s = -3; s <= 3; s++) {
+        const dash = new THREE.Mesh(new THREE.BoxGeometry(B * 0.028, 0.08, L * 0.036), stripeMat);
+        dash.position.set(0, runwayY + 0.2, -L * 0.12 + s * (L * 0.056));
+        group.add(dash);
+      }
+
+      // Twin Golden Communication Spires flanking the bridge
+      for (const side of [-1, 1]) {
+        const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.65, 11.5, 10), brassMat);
+        spire.position.set(side * (B * 0.32), spec.helmHeight + 4.8, bridgeZ - 2.0);
+        group.add(spire);
+      }
+
+      // Glowing golden bow emblem
+      const crest = new THREE.Mesh(new THREE.OctahedronGeometry(B * 0.09, 0), lanternGlowMat);
+      crest.position.set(0, hullDepth * 0.92, L * 0.46);
+      group.add(crest);
+    }
+
+    // Foredeck Helipad(s) & Radar Spire on Mega-Liners (Eagerilio Titan through THE FREEDOM SHIP)
     if (tier >= 2) {
       const padRadius = B * 0.26;
       const pad = new THREE.Mesh(new THREE.CylinderGeometry(padRadius, padRadius, 0.24, 20), trimMat);
@@ -529,8 +1037,8 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
         group.add(aftPad);
       }
 
-      const radarMast = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.38, 3.8 + tier * 1.1, 8), brassMat);
-      radarMast.position.set(0, spec.helmHeight + 1.8 + tier * 0.55, bridgeZ - 1.4);
+      const radarMast = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.38, 3.8 + Math.min(9, tier) * 1.0, 8), brassMat);
+      radarMast.position.set(0, spec.helmHeight + 1.8 + Math.min(9, tier) * 0.5, bridgeZ - 1.4);
       group.add(radarMast);
     }
 
@@ -554,7 +1062,41 @@ export function createVesselModel(spec: VesselSpec, textures: ProceduralTextureS
   wakeRing.position.y = 0.08;
   group.add(wakeRing);
 
-  return { group, sailMeshes, rudder, wakeRing, funnels };
+  return { group, sailMeshes, rudder, wakeRing, funnels, walkSurfaces, wallColliders };
+}
+
+export function createNameplateSprite(name: string, colorHex: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+    ctx.beginPath();
+    ctx.roundRect(12, 10, 232, 44, 14);
+    ctx.fill();
+    ctx.strokeStyle = colorHex;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name.slice(0, 16), 128, 33);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(2.4, 0.6, 1);
+  return sprite;
 }
 
 export function createBuildPieceModel(

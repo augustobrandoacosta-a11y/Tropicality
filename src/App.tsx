@@ -1,10 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChatPanel } from './components/ChatPanel';
 import { GameHud } from './components/GameHud';
 import { IslandCompassModal } from './components/IslandCompassModal';
 import { ModeSelectScreen } from './components/ModeSelectScreen';
+import { MultiplayerModal } from './components/MultiplayerModal';
 import { ShipSpawnModal } from './components/ShipSpawnModal';
 import { SinkingChoiceModal } from './components/SinkingChoiceModal';
-import { BuildPieceType, ControlMode, GameHudState, SinkingStyle, VesselId } from './types/game';
+import { MultiplayerClient } from './services/multiplayerClient';
+import {
+  BuildPieceType,
+  ChatMessage,
+  ControlMode,
+  GameHudState,
+  MultiplayerSessionState,
+  SinkingStyle,
+  VesselId,
+} from './types/game';
 import { ISLANDS } from './world/islands';
 import { TropicalEngine } from './world/TropicalEngine';
 
@@ -42,9 +53,26 @@ const INITIAL_HUD: GameHudState = {
   activeEvent: null,
 };
 
+const INITIAL_MP: MultiplayerSessionState = {
+  connected: false,
+  connecting: false,
+  serverCode: null,
+  localPlayerId: null,
+  localPlayerName: 'Captain',
+  players: [],
+  error: null,
+};
+
+function isTypingInFormField(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+}
+
 export default function App() {
   const mountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<TropicalEngine | null>(null);
+  const mpClientRef = useRef<MultiplayerClient | null>(null);
 
   const [mode, setMode] = useState<ControlMode | null>(null);
   const modeRef = useRef<ControlMode | null>(null);
@@ -53,6 +81,15 @@ export default function App() {
   pendingChoiceRef.current = hud.pendingSinkingChoice;
   const [chartOpen, setChartOpen] = useState(false);
   const [shipMenuOpen, setShipMenuOpen] = useState(false);
+
+  // Multiplayer & Live Chat State
+  const [mpSession, setMpSession] = useState<MultiplayerSessionState>(INITIAL_MP);
+  const [joinModalOpen, setJoinModalOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const chatOpenRef = useRef(false);
+  chatOpenRef.current = chatOpen;
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   // Input tracking refs
   const keysRef = useRef<Record<string, boolean>>({});
@@ -99,7 +136,60 @@ export default function App() {
     });
     engineRef.current = engine;
 
+    const mpClient = new MultiplayerClient({
+      onSessionChange: (session) => {
+        setMpSession(session);
+      },
+      onChatMessage: (msg) => {
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === msg.id)) return prev;
+          return [...prev.slice(-59), msg];
+        });
+        if (!chatOpenRef.current) {
+          setUnreadChatCount((c) => c + 1);
+        }
+      },
+      onServerJoinedSnapshot: (payload) => {
+        setJoinModalOpen(false);
+        setChatOpen(true);
+        setUnreadChatCount(0);
+        setChatMessages(payload.chatHistory);
+
+        engine.setMultiplayerBridge(
+          {
+            onLocalPlayerState: (s) => mpClient.sendPlayerState(s),
+            onLocalVesselSpawn: (v) => mpClient.sendVesselSpawn(v),
+            onLocalVesselUpdate: (v) => mpClient.sendVesselUpdate(v),
+            onLocalVesselSinkStart: (p) => mpClient.sendVesselSinkStart(p),
+            onLocalVesselSinkStyle: (id, style) => mpClient.sendVesselSinkStyle(id, style),
+            onLocalVesselRemove: (id) => mpClient.sendVesselRemove(id),
+            onLocalBuildPlace: (piece) => mpClient.sendBuildPlace(piece),
+            onLocalBuildRemove: (pieceId) => mpClient.sendBuildRemove(pieceId),
+          },
+          payload.playerId
+        );
+        engine.applyServerJoinSnapshot(payload);
+      },
+      onServerLeft: () => {
+        engine.setMultiplayerBridge(null);
+        engine.clearMultiplayerRemotePlayers();
+      },
+      onPlayerJoined: (player) => engine.upsertRemotePlayer(player),
+      onPlayerMoved: (player) => engine.upsertRemotePlayer(player),
+      onPlayerLeft: (playerId) => engine.removeRemotePlayer(playerId),
+      onVesselSpawned: (vessel) => engine.applyRemoteVesselSpawn(vessel),
+      onVesselUpdated: (vessel) => engine.applyRemoteVesselUpdate(vessel),
+      onVesselSinkStarted: (payload) => engine.applyRemoteVesselSinkStart(payload),
+      onVesselSinkStyled: (id, style) => engine.applyRemoteVesselSinkStyle(id, style),
+      onVesselRemoved: (id) => engine.applyRemoteVesselRemove(id),
+      onBuildPlaced: (piece) => engine.applyRemoteBuildPlace(piece),
+      onBuildRemoved: (pieceId) => engine.applyRemoteBuildRemove(pieceId),
+    });
+    mpClientRef.current = mpClient;
+
     return () => {
+      mpClient.dispose();
+      mpClientRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
@@ -129,12 +219,24 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (modeRef.current !== 'computer') return;
+      if (isTypingInFormField(e.target)) return;
       const engine = engineRef.current;
       if (!engine) return;
 
       if (e.code === 'Escape') {
         setShipMenuOpen(false);
         setChartOpen(false);
+        setJoinModalOpen(false);
+        return;
+      }
+
+      if (e.code === 'KeyT' && !e.repeat) {
+        e.preventDefault();
+        setChatOpen((prev) => {
+          const next = !prev;
+          if (next) setUnreadChatCount(0);
+          return next;
+        });
         return;
       }
 
@@ -197,6 +299,10 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (isTypingInFormField(e.target)) {
+        keysRef.current[e.code] = false;
+        return;
+      }
       if (e.code === 'KeyS') {
         const downAt = sKeyDownTimeRef.current;
         const wasHold = sHoldActiveRef.current;
@@ -204,7 +310,7 @@ export default function App() {
         sHoldActiveRef.current = false;
         syncMovementInput();
 
-        // Quick tap of S opens the Ship List modal (from Boatania 2m up to Naguerolitanic 37km)
+        // Quick tap of S opens the Ship List modal
         if (modeRef.current === 'computer' && downAt !== null && !wasHold) {
           setShipMenuOpen((prev) => !prev);
         }
@@ -258,6 +364,44 @@ export default function App() {
   const handleSpawnShip = (vesselId: VesselId) => {
     engineRef.current?.spawnShip(vesselId);
     setShipMenuOpen(false);
+  };
+
+  const handleMakeServer = (customName?: string) => {
+    const engine = engineRef.current;
+    const mp = mpClientRef.current;
+    if (!engine || !mp) return;
+    const snapshot = engine.getRoomSnapshot();
+    const chosenName = customName || mpSession.localPlayerName || 'Captain';
+    void mp.createServer(chosenName, snapshot).catch(() => {});
+  };
+
+  const handleJoinServer = (serverCode: string, playerName: string) => {
+    const engine = engineRef.current;
+    const mp = mpClientRef.current;
+    if (!engine || !mp) return;
+    const snapshot = engine.getRoomSnapshot();
+    void mp
+      .joinServer(serverCode, playerName, {
+        x: snapshot.x,
+        y: snapshot.y,
+        z: snapshot.z,
+        yaw: snapshot.yaw,
+      })
+      .catch(() => {});
+  };
+
+  const handleLeaveServer = () => {
+    mpClientRef.current?.leaveServer();
+    setChatMessages([]);
+    setUnreadChatCount(0);
+  };
+
+  const handleToggleChat = () => {
+    setChatOpen((prev) => {
+      const next = !prev;
+      if (next) setUnreadChatCount(0);
+      return next;
+    });
   };
 
   return (
@@ -320,21 +464,58 @@ export default function App() {
       {mode === null && <ModeSelectScreen onSelectMode={handleSelectMode} />}
 
       {mode !== null && (
-        <GameHud
-          mode={mode}
-          hud={hud}
-          onSwitchMode={handleSwitchMode}
-          onJoystickMove={handleJoystickMove}
-          onOpenShipMenu={() => setShipMenuOpen(true)}
-          onToggleBoard={() => engineRef.current?.toggleBoardVessel()}
-          onToggleBuild={() => engineRef.current?.toggleBuildMode()}
-          onSelectBuildPiece={(p: BuildPieceType) => engineRef.current?.setSelectedBuildPiece(p)}
-          onRotatePiece={() => engineRef.current?.rotateBuildPiece()}
-          onPlacePiece={() => engineRef.current?.placeBuildPiece()}
-          onRemovePiece={() => engineRef.current?.removeTargetBuildPiece()}
-          onJump={() => engineRef.current?.jump()}
-          onToggleSound={() => engineRef.current?.toggleSound()}
-          onOpenChart={() => setChartOpen(true)}
+        <>
+          <GameHud
+            mode={mode}
+            hud={hud}
+            multiplayer={mpSession}
+            onSwitchMode={handleSwitchMode}
+            onJoystickMove={handleJoystickMove}
+            onOpenShipMenu={() => setShipMenuOpen(true)}
+            onToggleBoard={() => engineRef.current?.toggleBoardVessel()}
+            onToggleBuild={() => engineRef.current?.toggleBuildMode()}
+            onSelectBuildPiece={(p: BuildPieceType) => engineRef.current?.setSelectedBuildPiece(p)}
+            onRotatePiece={() => engineRef.current?.rotateBuildPiece()}
+            onPlacePiece={() => engineRef.current?.placeBuildPiece()}
+            onRemovePiece={() => engineRef.current?.removeTargetBuildPiece()}
+            onJump={() => engineRef.current?.jump()}
+            onToggleSound={() => engineRef.current?.toggleSound()}
+            onOpenChart={() => setChartOpen(true)}
+            onMakeServer={() => handleMakeServer()}
+            onOpenJoinServer={() => {
+              mpClientRef.current?.clearError();
+              setJoinModalOpen(true);
+            }}
+            onLeaveServer={handleLeaveServer}
+          />
+
+          <ChatPanel
+            mode={mode}
+            connected={mpSession.connected}
+            serverCode={mpSession.serverCode}
+            playerCount={mpSession.players.length}
+            messages={chatMessages}
+            isOpen={chatOpen}
+            unreadCount={unreadChatCount}
+            onToggleOpen={handleToggleChat}
+            onSendMessage={(text) => mpClientRef.current?.sendChat(text)}
+            onMakeServer={() => handleMakeServer()}
+            onOpenJoinModal={() => {
+              mpClientRef.current?.clearError();
+              setJoinModalOpen(true);
+            }}
+          />
+        </>
+      )}
+
+      {joinModalOpen && (
+        <MultiplayerModal
+          initialName={mpSession.localPlayerName}
+          connecting={mpSession.connecting}
+          error={mpSession.error}
+          onJoinServer={handleJoinServer}
+          onCreateServer={(name) => handleMakeServer(name)}
+          onClose={() => setJoinModalOpen(false)}
         />
       )}
 
